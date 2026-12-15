@@ -7,7 +7,7 @@ use crate::database::DatabasePool;
 use crate::rusqlite::{limits::Limit, params_from_iter};
 
 use crate::{
-    builders::{QueryBuilder, log_query_ending, log_query_start},
+    builders::{QueryBuilder, QueryLog},
     dao::Entity,
     errors::DatabaseError,
     types::{column_name::write_column_list, value::Value},
@@ -162,11 +162,11 @@ fn insert_rows<T: Entity>(
 
         let mut inserted = 0;
         for (values, id) in rows.iter().zip(ids.iter_mut()) {
-            log_query_start(&sentence, values);
+            let log = QueryLog::start(&sentence, values.iter());
             let item_inserted = stmt
                 .execute(params_from_iter(values.iter()))
                 .map_err(DatabaseError::Insert)?;
-            log_query_ending(item_inserted, "Inserted");
+            log.finish(item_inserted, "Inserted");
             if item_inserted > 0 {
                 let aid = conn.last_insert_rowid();
                 if !T::autoincrement_id_fits(aid) {
@@ -199,13 +199,14 @@ fn insert_rows<T: Entity>(
 
             let values = chunk.iter().flatten();
 
-            log_query_start(&chunk_sentence, values.clone());
-            inserted += conn
+            let log = QueryLog::start(&chunk_sentence, values.clone());
+            let chunk_inserted = conn
                 .prepare_cached(&chunk_sentence)
                 .and_then(|mut stmt| stmt.execute(params_from_iter(values)))
                 .map_err(DatabaseError::Insert)?;
+            log.finish(chunk_inserted, "Inserted");
+            inserted += chunk_inserted;
         }
-        log_query_ending(inserted, "Inserted");
 
         Ok((inserted, ids))
     }

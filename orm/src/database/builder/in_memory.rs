@@ -49,6 +49,10 @@ impl DatabaseConnectionBuilder<DatabaseInMemory> {
             foreign_keys: self.foreign_keys,
             journal_mode: JournalMode::Delete,
             synchronous: self.synchronous,
+            statement_cache_capacity: self.statement_cache_capacity,
+            cache_size_kib: self.cache_size_kib,
+            mmap_size: self.mmap_size,
+            slow_statement_threshold: self.slow_statement_threshold,
             #[cfg(feature = "serialize")]
             contents: None,
         }
@@ -64,10 +68,7 @@ impl DatabaseConnectionBuilder<DatabaseInMemory> {
     }
 
     pub fn build(self, name: &str) -> Result<DatabasePool> {
-        let foreign_keys = self.foreign_keys;
-        let journal_mode = self.journal_mode.clone();
-        let synchronous = self.synchronous;
-        let busy_timeout = self.busy_timeout;
+        let settings = self.connection_settings();
         let pool_size = self.pool_size;
         let min_idle = self.min_idle;
         let label = ":memory:".to_string();
@@ -86,7 +87,7 @@ impl DatabaseConnectionBuilder<DatabaseInMemory> {
                     false,
                 )?;
             }
-            Self::apply_pragmas(conn, foreign_keys, &journal_mode, synchronous, busy_timeout)
+            settings.apply(conn)
         });
         debug!("Connection manager created");
 

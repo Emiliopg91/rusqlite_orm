@@ -56,6 +56,48 @@ pub fn synchronous_literal_for(synchronous: Synchronous) -> &'static str {
     }
 }
 
+/// What every connection of a pool is set up with when opened.
+#[derive(Clone)]
+struct ConnectionSettings {
+    foreign_keys: bool,
+    journal_mode: JournalMode,
+    synchronous: Option<Synchronous>,
+    busy_timeout: Duration,
+    statement_cache_capacity: Option<usize>,
+    cache_size_kib: Option<u32>,
+    mmap_size: Option<u64>,
+}
+
+impl ConnectionSettings {
+    fn apply(&self, conn: &Connection) -> crate::rusqlite::Result<()> {
+        if self.foreign_keys {
+            conn.execute_batch("PRAGMA foreign_keys = ON;")?
+        }
+        conn.execute_batch(&format!(
+            "PRAGMA journal_mode =  {};",
+            literal_for(&self.journal_mode)
+        ))?;
+        // After the journal mode, as the safe levels depend on it
+        if let Some(synchronous) = self.synchronous {
+            conn.execute_batch(&format!(
+                "PRAGMA synchronous = {};",
+                synchronous_literal_for(synchronous)
+            ))?;
+        }
+        if let Some(kib) = self.cache_size_kib {
+            conn.execute_batch(&format!("PRAGMA cache_size = -{kib};"))?;
+        }
+        if let Some(bytes) = self.mmap_size {
+            conn.execute_batch(&format!("PRAGMA mmap_size = {bytes};"))?;
+        }
+        if let Some(capacity) = self.statement_cache_capacity {
+            conn.set_prepared_statement_cache_capacity(capacity);
+        }
+
+        conn.busy_timeout(self.busy_timeout)
+    }
+}
+
 /// TypeState marker: a database location has been set.
 #[derive(Clone)]
 pub struct DatabaseInFile(String);
@@ -70,6 +112,10 @@ pub struct DatabaseConnectionBuilder<L = DatabaseInMemory> {
     foreign_keys: bool,
     journal_mode: JournalMode,
     synchronous: Option<Synchronous>,
+    statement_cache_capacity: Option<usize>,
+    cache_size_kib: Option<u32>,
+    mmap_size: Option<u64>,
+    slow_statement_threshold: Option<Duration>,
     /// Initial contents of an in-memory database, as given by `DatabasePool::serialize`.
     #[cfg(feature = "serialize")]
     contents: Option<std::sync::Arc<[u8]>>,
@@ -86,6 +132,10 @@ impl Default for DatabaseConnectionBuilder<DatabaseInMemory> {
             foreign_keys: false,
             journal_mode: JournalMode::Memory,
             synchronous: None,
+            statement_cache_capacity: None,
+            cache_size_kib: None,
+            mmap_size: None,
+            slow_statement_threshold: None,
             #[cfg(feature = "serialize")]
             contents: None,
         }
@@ -108,29 +158,50 @@ impl<L> DatabaseConnectionBuilder<L> {
         self
     }
 
-    fn apply_pragmas(
-        conn: &Connection,
-        foreign_keys: bool,
-        journal_mode: &JournalMode,
-        synchronous: Option<Synchronous>,
-        busy_timeout: Duration,
-    ) -> crate::rusqlite::Result<()> {
-        if foreign_keys {
-            conn.execute_batch("PRAGMA foreign_keys = ON;")?
-        }
-        conn.execute_batch(&format!(
-            "PRAGMA journal_mode =  {};",
-            literal_for(journal_mode)
-        ))?;
-        // After the journal mode, as the safe levels depend on it
-        if let Some(synchronous) = synchronous {
-            conn.execute_batch(&format!(
-                "PRAGMA synchronous = {};",
-                synchronous_literal_for(synchronous)
-            ))?;
-        }
+    /// Sets how many prepared statements each connection keeps cached for reuse. Without it,
+    /// rusqlite's default (16) is kept: an application running more distinct statements than
+    /// that prepares most of them again on every run.
+    pub fn statement_cache_capacity(mut self, value: usize) -> Self {
+        self.statement_cache_capacity = Some(value);
+        self
+    }
 
-        conn.busy_timeout(busy_timeout)
+    /// Sets the page cache of every connection, in KiB (`PRAGMA cache_size = -value`). Without
+    /// it, SQLite's default (2 MiB) is kept.
+    pub fn cache_size_kib(mut self, value: u32) -> Self {
+        self.cache_size_kib = Some(value);
+        self
+    }
+
+    /// Sets `PRAGMA mmap_size` on every connection: up to `value` bytes of the database are read
+    /// through memory-mapped I/O, straight from the OS page cache and shared by every connection,
+    /// instead of copied into each one's page cache. Without it, SQLite's default (usually 0,
+    /// off) is kept. An I/O error while reading the mapped file, such as a failing disk, then
+    /// crashes the process with `SIGBUS` instead of failing the query.
+    pub fn mmap_size(mut self, value: u64) -> Self {
+        self.mmap_size = Some(value);
+        self
+    }
+
+    /// Logs a warning with every statement, and every transaction commit, that takes longer than
+    /// `value`. The threshold is process-wide: it is set when the pool is built, and the latest
+    /// pool built with one sets it for every pool. Without it, nothing is warned of.
+    pub fn slow_statement_threshold(mut self, value: Duration) -> Self {
+        self.slow_statement_threshold = Some(value);
+        self
+    }
+
+    /// What every connection of the pool is set up with when opened.
+    fn connection_settings(&self) -> ConnectionSettings {
+        ConnectionSettings {
+            foreign_keys: self.foreign_keys,
+            journal_mode: self.journal_mode.clone(),
+            synchronous: self.synchronous,
+            busy_timeout: self.busy_timeout,
+            statement_cache_capacity: self.statement_cache_capacity,
+            cache_size_kib: self.cache_size_kib,
+            mmap_size: self.mmap_size,
+        }
     }
 
     fn build_with_manager(
@@ -159,6 +230,10 @@ impl<L> DatabaseConnectionBuilder<L> {
             .build(manager)
             .map_err(|e| DatabaseError::Connection(label, e))?;
         debug!("Pool '{}' created", name);
+
+        if let Some(threshold) = self.slow_statement_threshold {
+            crate::builders::set_slow_statement_threshold(threshold);
+        }
 
         Ok(DatabasePool::new(pool))
     }

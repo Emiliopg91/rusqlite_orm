@@ -111,6 +111,74 @@ fn synchronous_defaults_to_sqlite_default() {
 }
 
 #[test]
+fn cache_settings_are_applied_to_every_connection() {
+    futures_lite::future::block_on(async {
+        let path = db_path("cache-settings");
+        let db = DatabaseConnectionBuilder::default()
+            .location(&path)
+            .pool_size(2)
+            .min_idle(2)
+            .statement_cache_capacity(64)
+            .cache_size_kib(8192)
+            .mmap_size(1 << 20)
+            .build("maintenance")
+            .unwrap();
+
+        // Two checks at once take both connections of the pool
+        let (first, second) =
+            futures_lite::future::zip(pragma(&db, "cache_size"), pragma(&db, "cache_size")).await;
+        assert_eq!((first.as_str(), second.as_str()), ("-8192", "-8192"));
+        assert_eq!(pragma(&db, "mmap_size").await, "1048576");
+        insert_rows(&db, 3).await;
+        assert_eq!(count_rows(&db).await, 3);
+
+        drop(db);
+        remove_db(&path);
+    });
+}
+
+#[test]
+fn cache_settings_default_to_sqlite_defaults() {
+    futures_lite::future::block_on(async {
+        let path = db_path("cache-settings-default");
+        let db = DatabaseConnectionBuilder::default()
+            .location(&path)
+            .pool_size(1)
+            .min_idle(1)
+            .build("maintenance")
+            .unwrap();
+
+        // 2 MiB, given in KiB as a negative number
+        assert_eq!(pragma(&db, "cache_size").await, "-2000");
+        assert_eq!(pragma(&db, "mmap_size").await, "0");
+
+        drop(db);
+        remove_db(&path);
+    });
+}
+
+#[test]
+fn statements_run_as_usual_when_every_one_is_slow() {
+    futures_lite::future::block_on(async {
+        let path = db_path("slow-statements");
+        // Every statement and commit goes past a zero threshold, so each one is warned of
+        let db = DatabaseConnectionBuilder::default()
+            .location(&path)
+            .pool_size(1)
+            .min_idle(1)
+            .slow_statement_threshold(std::time::Duration::ZERO)
+            .build("maintenance")
+            .unwrap();
+
+        insert_rows(&db, 5).await;
+        assert_eq!(count_rows(&db).await, 5);
+
+        drop(db);
+        remove_db(&path);
+    });
+}
+
+#[test]
 fn vacuum_into_copies_the_committed_data_still_in_the_wal() {
     futures_lite::future::block_on(async {
         let path = db_path("source");

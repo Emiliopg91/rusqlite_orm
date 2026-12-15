@@ -2,7 +2,7 @@ use crate::database::DatabasePool;
 use crate::rusqlite::params_from_iter;
 
 use crate::{
-    builders::{QueryBuilder, log_query_ending, log_query_start},
+    builders::{QueryBuilder, QueryLog},
     dao::Entity,
     errors::DatabaseError,
     types::{column_name::ColumnName, value::Value, where_clause::Where},
@@ -89,12 +89,12 @@ where
             cond.push_params(&mut params);
         }
 
-        log_query_start(&sentence, params.iter().copied());
+        let log = QueryLog::start(&sentence, params.iter().copied());
         let updated = conn
             .prepare_cached(&sentence)
             .and_then(|mut stmt| stmt.execute(params_from_iter(params.iter().copied())))
             .map_err(DatabaseError::Update)?;
-        log_query_ending(updated, "Updated");
+        log.finish(updated, "Updated");
 
         Ok(updated)
     }

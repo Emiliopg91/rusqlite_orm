@@ -6,7 +6,7 @@ use crate::database::DatabasePool;
 use crate::rusqlite::{Statement, params_from_iter};
 
 use crate::{
-    builders::{QueryBuilder, log_query_ending, log_query_start},
+    builders::{QueryBuilder, QueryLog},
     dao::View,
     errors::DatabaseError,
     types::{
@@ -270,14 +270,14 @@ where
             (sentence, params)
         };
 
-        log_query_start(&sentence, params.iter().copied());
+        let log = QueryLog::start(&sentence, params.iter().copied());
         let total: i64 = conn
             .prepare_cached(&sentence)
             .and_then(|mut stmt| {
                 stmt.query_row(params_from_iter(params.iter().copied()), |row| row.get(0))
             })
             .map_err(DatabaseError::Select)?;
-        log_query_ending(total as usize, "Counted");
+        log.finish(total as usize, "Counted");
 
         Ok(total)
     }
@@ -332,7 +332,7 @@ where
     ) -> crate::errors::Result<Vec<K::Output>> {
         let (sentence, params) = self.build_sql(limit);
 
-        log_query_start(&sentence, params.iter().copied());
+        let log = QueryLog::start(&sentence, params.iter().copied());
         let mut stmt = conn
             .prepare_cached(&sentence)
             .map_err(DatabaseError::Select)?;
@@ -340,7 +340,7 @@ where
             .kind
             .query(&mut stmt, &params)
             .map_err(DatabaseError::Select)?;
-        log_query_ending(res.len(), "Selected");
+        log.finish(res.len(), "Selected");
 
         Ok(res)
     }

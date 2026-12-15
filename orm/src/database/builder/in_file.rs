@@ -29,17 +29,13 @@ impl DatabaseConnectionBuilder<DatabaseInFile> {
 
     pub fn build(self, name: &str) -> Result<DatabasePool> {
         let label = self.location.0.clone();
-        let foreign_keys = self.foreign_keys;
-        let journal_mode = self.journal_mode.clone();
-        let synchronous = self.synchronous;
-        let busy_timeout = self.busy_timeout;
+        let settings = self.connection_settings();
         let pool_size = self.pool_size;
         let min_idle = self.min_idle;
 
         debug!("Creating connection manager...");
-        let manager = SqliteConnectionManager::file(&label).with_init(move |conn| {
-            Self::apply_pragmas(conn, foreign_keys, &journal_mode, synchronous, busy_timeout)
-        });
+        let manager =
+            SqliteConnectionManager::file(&label).with_init(move |conn| settings.apply(conn));
         debug!("Connection manager created");
 
         self.build_with_manager(name, manager, pool_size, min_idle, label)

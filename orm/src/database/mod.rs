@@ -229,8 +229,17 @@ where
 
     let res = f(&mut tx).map_err(DatabaseError::Transaction)?;
 
+    let started = crate::builders::timing_enabled().then(Instant::now);
     tx.commit()
         .map_err(|e| DatabaseError::Transaction(Box::new(e)))?;
+    if let Some(started) = started {
+        let elapsed = started.elapsed();
+        debug!(
+            "Committed transaction in {:.3} ms",
+            elapsed.as_secs_f64() * 1e3
+        );
+        crate::builders::warn_if_slow(elapsed, || "transaction commit".to_string());
+    }
 
     Ok(res)
 }
