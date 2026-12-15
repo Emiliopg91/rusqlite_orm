@@ -9,7 +9,7 @@ This repository is a Cargo workspace made up of two crates:
 | [`rusqlite_orm`](./orm)           | `orm/`    | The runtime ORM: `Entity` trait, `Repository` trait, query builders, `Where`/`OrderBy` types, pooled connections and schema migrations. |
 | [`rusqlite_orm_macros`](./macros) | `macros/` | The `#[derive(Entity)]` procedural macro and the `ddls!` macro used to embed SQL migration files at compile time.                  |
 
-> Both crates are versioned and published together. `rusqlite_orm` re-exports `rusqlite` itself, so you don't need to depend on `rusqlite` directly, and — with its opt-in `derive` feature — it also re-exports the `Entity` derive and the `ddls!` macro, so you don't need to depend on `rusqlite_orm_macros` directly either.
+> Both crates are versioned and published together. `rusqlite_orm` re-exports `rusqlite` itself, so you don't need to depend on `rusqlite` directly, and — with its opt-in `derive` feature — it also re-exports the `Entity` and `View` derives and the `ddls!` macro, so you don't need to depend on `rusqlite_orm_macros` directly either.
 
 ## Features
 

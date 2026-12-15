@@ -6,7 +6,53 @@ use syn::{
     parenthesized, parse::ParseStream, parse_macro_input, parse_quote, punctuated::Punctuated,
 };
 
+/// What a derive maps a struct to: a table, read and written, or a view, only read.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Entity,
+    View,
+}
+
+impl Kind {
+    /// The struct-level attribute naming the relation.
+    fn attr(self) -> &'static str {
+        match self {
+            Kind::Entity => "entity",
+            Kind::View => "view",
+        }
+    }
+
+    /// The generated module with the metadata of the relation.
+    fn module(self) -> Ident {
+        format_ident!("{}", self.attr())
+    }
+
+    /// The constant of that module naming the relation.
+    fn name_const(self) -> Ident {
+        match self {
+            Kind::Entity => format_ident!("TABLE"),
+            Kind::View => format_ident!("VIEW"),
+        }
+    }
+
+    /// The repository trait, with the statements the relation allows.
+    fn repository_trait(self) -> TokenStream2 {
+        match self {
+            Kind::Entity => quote! { rusqlite_orm::dao::Repository },
+            Kind::View => quote! { rusqlite_orm::dao::ViewRepository },
+        }
+    }
+}
+
 pub fn derive_entity(input: TokenStream) -> TokenStream {
+    derive(input, Kind::Entity)
+}
+
+pub fn derive_view(input: TokenStream) -> TokenStream {
+    derive(input, Kind::View)
+}
+
+fn derive(input: TokenStream, kind: Kind) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let struct_name = &input.ident;
 
@@ -20,9 +66,9 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
     }
 
     let default_table_name = struct_name.to_string().to_lowercase();
-    let entity_attrs = bail_on_err!(parse_entity_attrs(&input, default_table_name));
+    let entity_attrs = bail_on_err!(parse_entity_attrs(&input, default_table_name, kind));
 
-    let named_fields = bail_on_err!(get_named_fields(&input));
+    let named_fields = bail_on_err!(get_named_fields(&input, kind));
     let ParsedFields {
         fields,
         insert_fields,
@@ -30,7 +76,7 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
         relationships,
         transients,
         autoincrement_field,
-    } = bail_on_err!(parse_fields(&input, named_fields));
+    } = bail_on_err!(parse_fields(&input, named_fields, kind));
 
     let repo_ident = format_ident!("{}Repository", struct_name);
 
@@ -49,25 +95,27 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
         &entity_attrs.schema_name,
         &entity_attrs.table_name,
         &fields,
+        kind,
     );
-    let entity_trait_impl = build_entity_trait_impl(
-        struct_name,
-        &fields,
-        &insert_fields,
-        autoincrement_field,
-        transients,
-    );
+    let view_trait_impl = build_view_trait_impl(struct_name, &fields, transients, kind);
+    let entity_trait_impl = match kind {
+        Kind::Entity => build_entity_trait_impl(struct_name, &insert_fields, autoincrement_field),
+        Kind::View => quote! {},
+    };
     let primary_key_operation = build_primary_key_impl(struct_name, &fields, &id_fields);
     let repository_primary_key_operation =
         repository_build_primary_key_impl(struct_name, &id_fields);
-    let indexes_impl = build_indexes_impl(struct_name, &indexes);
+    let indexes_impl = build_indexes_impl(struct_name, &indexes, kind);
     let comparable_impl = build_comparable_impl(struct_name, entity_attrs.comparable, &id_fields);
     let hashable_impl = build_hashable_impl(struct_name, entity_attrs.hashable, &id_fields);
     let relationships_impl = build_entity_with_relationships_trait_impl(relationships);
 
     let repo_doc = format!("Repository for {}", struct_name);
+    let repo_trait = kind.repository_trait();
     let expanded = quote! {
         #entity_module
+
+        #view_trait_impl
 
         #entity_trait_impl
 
@@ -82,7 +130,7 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 
         #[doc = #repo_doc]
         pub struct #repo_ident;
-        impl rusqlite_orm::dao::Repository<#struct_name> for #repo_ident{}
+        impl #repo_trait<#struct_name> for #repo_ident{}
         impl #repo_ident{
             #indexes_impl
             #repository_primary_key_operation
@@ -92,7 +140,11 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-fn parse_entity_attrs(input: &DeriveInput, default_table_name: String) -> syn::Result<EntityAttrs> {
+fn parse_entity_attrs(
+    input: &DeriveInput,
+    default_table_name: String,
+    kind: Kind,
+) -> syn::Result<EntityAttrs> {
     let mut schema_name = "main".to_string();
     let mut table_name = default_table_name;
     let mut comparable = false;
@@ -100,14 +152,14 @@ fn parse_entity_attrs(input: &DeriveInput, default_table_name: String) -> syn::R
     let mut already_found = false;
 
     for attr in &input.attrs {
-        if !attr.path().is_ident("entity") {
+        if !attr.path().is_ident(kind.attr()) {
             continue;
         }
 
         if already_found {
             return Err(syn::Error::new_spanned(
                 attr,
-                "Duplicated attribute 'entity'",
+                format!("Duplicated attribute '{}'", kind.attr()),
             ));
         }
 
@@ -126,13 +178,19 @@ fn parse_entity_attrs(input: &DeriveInput, default_table_name: String) -> syn::R
                     return Err(meta.error("Attribute schema cannot be empty"));
                 }
                 Ok(())
-            } else if meta.path.is_ident("table") {
+            } else if kind == Kind::Entity && meta.path.is_ident("table")
+                || kind == Kind::View && meta.path.is_ident("name")
+            {
                 let lit = meta.value()?.parse::<syn::LitStr>()?;
                 table_name = lit.value().trim().to_string();
                 if table_name.is_empty() {
-                    return Err(meta.error("Attribute table cannot be empty"));
+                    return Err(meta.error("Attribute name cannot be empty"));
                 }
                 Ok(())
+            } else if kind == Kind::View {
+                Err(meta.error(
+                    "Attribute `view` not recognized, expected `schema = \"...\"` or `name = \"...\"`",
+                ))
             } else if meta.path.is_ident("comparable") {
                 let lit = meta.value()?.parse::<syn::LitBool>()?;
                 comparable = lit.value();
@@ -157,18 +215,25 @@ fn parse_entity_attrs(input: &DeriveInput, default_table_name: String) -> syn::R
     })
 }
 
-fn get_named_fields(input: &DeriveInput) -> syn::Result<&Punctuated<syn::Field, Token![,]>> {
+fn get_named_fields(
+    input: &DeriveInput,
+    kind: Kind,
+) -> syn::Result<&Punctuated<syn::Field, Token![,]>> {
+    let derive = match kind {
+        Kind::Entity => "Entity",
+        Kind::View => "View",
+    };
     match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Named(named) => Ok(&named.named),
             _ => Err(syn::Error::new_spanned(
                 input,
-                "Entity only can be derived in named structs",
+                format!("{derive} only can be derived in named structs"),
             )),
         },
         _ => Err(syn::Error::new_spanned(
             input,
-            "Entity only can be derived in structs",
+            format!("{derive} only can be derived in structs"),
         )),
     }
 }
@@ -176,6 +241,7 @@ fn get_named_fields(input: &DeriveInput) -> syn::Result<&Punctuated<syn::Field, 
 fn parse_fields(
     input: &DeriveInput,
     named_fields: &Punctuated<syn::Field, Token![,]>,
+    kind: Kind,
 ) -> syn::Result<ParsedFields> {
     let mut has_id = false;
     let mut fields: Vec<FieldInfo> = Vec::new();
@@ -187,6 +253,14 @@ fn parse_fields(
 
     for attr in &input.attrs {
         if attr.path().is_ident("primary_key") {
+            // A view has no key to update or delete its rows by: lookups go through
+            // `#[unique(...)]`
+            if kind == Kind::View {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "A view has no primary key, use #[unique(...)] to look rows up",
+                ));
+            }
             attr.parse_args_with(|input: ParseStream| {
                 while !input.is_empty() {
                     let id_field = input.parse::<syn::Ident>()?;
@@ -240,6 +314,14 @@ fn parse_fields(
         let mut is_autoincrement = false;
 
         for attr in &f.attrs {
+            if kind == Kind::View
+                && (attr.path().is_ident("default") || attr.path().is_ident("autoincrement"))
+            {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "Rows can't be inserted into a view",
+                ));
+            }
             if attr.path().is_ident("default") {
                 is_default = true;
             } else if attr.path().is_ident("autoincrement") {
@@ -558,6 +640,7 @@ fn build_condition(
 
 fn build_index_condition(
     index: &IndexDefinition,
+    module: &Ident,
     value_for: impl Fn(&FieldInfo) -> TokenStream2,
 ) -> TokenStream2 {
     if index.columns.len() + index.conditions.as_ref().map_or(0, |v| v.len()) > 1 {
@@ -566,7 +649,7 @@ fn build_index_condition(
             let const_ident = &f.const_ident;
             let value = value_for(f);
             quote! {
-                rusqlite_orm::types::where_clause::Where::Eq(self::entity::columns::#const_ident, #value)
+                rusqlite_orm::types::where_clause::Where::Eq(self::#module::columns::#const_ident, #value)
             }
         }).for_each(|t|cond.push(t));
         if let Some(conditions) = &index.conditions {
@@ -575,7 +658,7 @@ fn build_index_condition(
                 let val = c.1.clone();
                 let value = quote!{#val.into()};
                 quote! {
-                    rusqlite_orm::types::where_clause::Where::Eq(self::entity::columns::#const_ident, #value)
+                    rusqlite_orm::types::where_clause::Where::Eq(self::#module::columns::#const_ident, #value)
                 }
             }).for_each(|t|cond.push(t));
         }
@@ -602,7 +685,7 @@ fn build_index_condition(
 
         quote! {
             rusqlite_orm::types::where_clause::Where::Eq(
-                self::entity::columns::#const_ident, #value
+                self::#module::columns::#const_ident, #value
             )
         }
     }
@@ -639,7 +722,10 @@ fn build_entity_module(
     schema_name: &str,
     table_name: &str,
     fields: &[FieldInfo],
+    kind: Kind,
 ) -> TokenStream2 {
+    let module = kind.module();
+    let name_const = kind.name_const();
     let doc = format!("Constant for name of database schema {}", table_name);
     let schema_name_constant = quote! {
         #[doc = #doc]
@@ -647,10 +733,17 @@ fn build_entity_module(
             rusqlite_orm::types::schema::Schema::<super::#struct_name>::new(#schema_name);
     };
 
-    let doc = format!("Constant for name of database table {}", table_name);
+    let doc = format!(
+        "Constant for name of database {} {}",
+        match kind {
+            Kind::Entity => "table",
+            Kind::View => "view",
+        },
+        table_name
+    );
     let table_name_constant = quote! {
         #[doc = #doc]
-        pub const TABLE: rusqlite_orm::types::table_name::TableName<super::#struct_name> =
+        pub const #name_const: rusqlite_orm::types::table_name::TableName<super::#struct_name> =
             rusqlite_orm::types::table_name::TableName::<super::#struct_name>::new(#table_name);
     };
 
@@ -665,9 +758,13 @@ fn build_entity_module(
         }
     });
 
+    let module_doc = match kind {
+        Kind::Entity => "Module with entity table metadata",
+        Kind::View => "Module with view metadata",
+    };
     quote! {
-        ///Module with entity table metadata
-        pub mod entity {
+        #[doc = #module_doc]
+        pub mod #module {
             #schema_name_constant
             #table_name_constant
             pub mod columns {
@@ -677,25 +774,18 @@ fn build_entity_module(
     }
 }
 
-fn build_entity_trait_impl(
+fn build_view_trait_impl(
     struct_name: &syn::Ident,
     fields: &[FieldInfo],
-    insert_fields: &[FieldInfo],
-    autoincrement_field: Option<FieldInfo>,
     transients: Vec<Ident>,
+    kind: Kind,
 ) -> TokenStream2 {
+    let module = kind.module();
+    let name_const = kind.name_const();
     let field_name_list = fields.iter().map(|f| {
         let ident = &f.const_ident;
-        quote! { self::entity::columns::#ident }
+        quote! { self::#module::columns::#ident }
     });
-
-    let insert_field_name_list = insert_fields
-        .iter()
-        .map(|f| {
-            let ident = &f.const_ident;
-            quote! { self::entity::columns::#ident }
-        })
-        .collect::<Vec<_>>();
 
     let map_from_rows_lines = fields.iter().enumerate().map(|(idx, f)| {
         let ident = &f.ident;
@@ -709,11 +799,51 @@ fn build_entity_trait_impl(
         }
     });
 
+    let repository = format_ident!("{}Repository", struct_name);
+
+    quote! {
+        impl rusqlite_orm::dao::View for #struct_name {
+            #[doc = "Database schema constant"]
+            const SCHEMA: &'static rusqlite_orm::types::schema::Schema<Self> = &self::#module::SCHEMA;
+
+            #[doc = "Table name constant"]
+            const TABLE_NAME: &'static rusqlite_orm::types::table_name::TableName<Self> = &self::#module::#name_const;
+
+            #[doc = "Array of column names"]
+            const FIELDS: &'static [rusqlite_orm::types::column_name::ColumnName<Self>] =
+                &[ #(#field_name_list),* ];
+
+            #[doc = "Repository type"]
+            type Repository = #repository;
+
+            #[doc = "Map from resultset row to entity"]
+            fn map_from_row(row: &rusqlite_orm::rusqlite::Row) -> Result<Self, rusqlite_orm::rusqlite::Error> {
+                Ok(Self {
+                    #(#map_from_rows_lines),*
+                    #(#default_spread)*
+                })
+            }
+        }
+    }
+}
+
+fn build_entity_trait_impl(
+    struct_name: &syn::Ident,
+    insert_fields: &[FieldInfo],
+    autoincrement_field: Option<FieldInfo>,
+) -> TokenStream2 {
+    let insert_field_name_list = insert_fields
+        .iter()
+        .map(|f| {
+            let ident = &f.const_ident;
+            quote! { self::entity::columns::#ident }
+        })
+        .collect::<Vec<_>>();
+
     let get_values_lines = insert_fields.iter().map(|f| {
         let ident = &f.ident;
         quote! { self.#ident.clone().into() }
     });
-    let repository = format_ident!("{}Repository", struct_name);
 
     let autoincrement_value = if autoincrement_field.is_some() {
         quote! {
@@ -747,16 +877,6 @@ fn build_entity_trait_impl(
 
     quote! {
         impl rusqlite_orm::dao::Entity for #struct_name {
-            #[doc = "Database schema constant"]
-            const SCHEMA: &'static rusqlite_orm::types::schema::Schema<Self> = &self::entity::SCHEMA;
-
-            #[doc = "Table name constant"]
-            const TABLE_NAME: &'static rusqlite_orm::types::table_name::TableName<Self> = &self::entity::TABLE;
-
-            #[doc = "Array of column names"]
-            const FIELDS: &'static [rusqlite_orm::types::column_name::ColumnName<Self>] =
-                &[ #(#field_name_list),* ];
-
             #[doc = "Array of default column names"]
             const INSERT_FIELDS: &'static [rusqlite_orm::types::column_name::ColumnName<Self>] =
                 &[ #(#insert_field_name_list),* ];
@@ -764,17 +884,6 @@ fn build_entity_trait_impl(
             #[doc = "Auto increment field for table"]
             const AUTOINCREMENT_FIELD: bool =
                 #autoincrement_value
-
-            #[doc = "Repository type"]
-            type Repository = #repository;
-
-            #[doc = "Map from resultset row to entity"]
-            fn map_from_row(row: &rusqlite_orm::rusqlite::Row) -> Result<Self, rusqlite_orm::rusqlite::Error> {
-                Ok(Self {
-                    #(#map_from_rows_lines),*
-                    #(#default_spread)*
-                })
-            }
 
             #[doc = "Get array of values for insert from instance"]
             fn get_insert_values(&self) -> Vec<rusqlite_orm::types::value::Value> {
@@ -843,7 +952,7 @@ fn build_entity_with_relationships_trait_impl(
             quote! {
                 #[doc = #doc]
                 pub async fn #fn_name(&mut self, db: &rusqlite_orm::database::DatabasePool) -> rusqlite_orm::errors::Result<()>{
-                    self.#field = <<#ty as rusqlite_orm::dao::Entity>::Repository as rusqlite_orm::dao::Repository<#ty>>::select()
+                    self.#field = <rusqlite_orm::builders::select::SelectBuilder<#ty> as rusqlite_orm::builders::QueryBuilder<#ty>>::new()
                         .where_(#condition)
                         .#fn_inv_async(db)
                         .await?;
@@ -852,8 +961,8 @@ fn build_entity_with_relationships_trait_impl(
 
                 #[doc = #doc_conn]
                 pub async fn #fn_name_conn(&mut self, conn: &rusqlite_orm::rusqlite::Connection) -> rusqlite_orm::errors::Result<()>{
-                    self.#field = <<#ty as rusqlite_orm::dao::Entity>::Repository as rusqlite_orm::dao::Repository<#ty>>::select().
-                    where_(#condition)
+                    self.#field = <rusqlite_orm::builders::select::SelectBuilder<#ty> as rusqlite_orm::builders::QueryBuilder<#ty>>::new()
+                    .where_(#condition)
                     .#fn_inv(conn)
                     .await?;
                     Ok(())
@@ -998,10 +1107,17 @@ fn repository_build_primary_key_impl(
     }
 }
 
-fn build_indexes_impl(struct_name: &syn::Ident, indexes: &[IndexDefinition]) -> TokenStream2 {
+fn build_indexes_impl(
+    struct_name: &syn::Ident,
+    indexes: &[IndexDefinition],
+    kind: Kind,
+) -> TokenStream2 {
     if indexes.is_empty() {
         return quote! {};
     }
+
+    let module = kind.module();
+    let repo_trait = kind.repository_trait();
 
     let indexes_expand = indexes.iter().map(|index| {
         let fn_name = format_ident!(
@@ -1024,7 +1140,7 @@ fn build_indexes_impl(struct_name: &syn::Ident, indexes: &[IndexDefinition]) -> 
 
         let select_params: Vec<TokenStream2> = index.columns.iter().map(|f| param_type(f)).collect();
 
-        let condition = build_index_condition(index, |f| {
+        let condition = build_index_condition(index, &module, |f| {
             let ident = &f.ident;
             quote! { #ident.into() }
         });
@@ -1064,18 +1180,18 @@ fn build_indexes_impl(struct_name: &syn::Ident, indexes: &[IndexDefinition]) -> 
 
         let (cnt_impl, cnt_impl_async) = if index.unique{
             (quote!{
-                Ok(<#repo_ident as rusqlite_orm::dao::Repository<#struct_name>>::select()
+                Ok(<#repo_ident as #repo_trait<#struct_name>>::select()
                     .where_(#condition).count_in(conn).await?>0)
             }, quote!{
-                Ok(<#repo_ident as rusqlite_orm::dao::Repository<#struct_name>>::select()
+                Ok(<#repo_ident as #repo_trait<#struct_name>>::select()
                     .where_(#condition).count(db).await?>0)
             })
         } else {
             (quote! {
-                <#repo_ident as rusqlite_orm::dao::Repository<#struct_name>>::select()
+                <#repo_ident as #repo_trait<#struct_name>>::select()
                     .where_(#condition).count_in(conn).await
             }, quote! {
-                <#repo_ident as rusqlite_orm::dao::Repository<#struct_name>>::select()
+                <#repo_ident as #repo_trait<#struct_name>>::select()
                     .where_(#condition).count(db).await
             })
         };
@@ -1100,14 +1216,14 @@ fn build_indexes_impl(struct_name: &syn::Ident, indexes: &[IndexDefinition]) -> 
         quote! {
             #[doc = #doc1]
             pub async fn #fn_name(db: &rusqlite_orm::database::DatabasePool, #(#select_params),* #order_by_arg) -> rusqlite_orm::errors::Result<#ret_type> {
-                let mut builder = <#repo_ident as rusqlite_orm::dao::Repository<#struct_name>>::select()
+                let mut builder = <#repo_ident as #repo_trait<#struct_name>>::select()
                     .where_(#condition);
                 #add_order_by
                 builder.#fetch_inv_async
             }
             #[doc = #doc1]
             pub async fn #fn_name_conn(conn: &rusqlite_orm::rusqlite::Connection, #(#select_params),* #order_by_arg) -> rusqlite_orm::errors::Result<#ret_type> {
-                let mut builder = <#repo_ident as rusqlite_orm::dao::Repository<#struct_name>>::select()
+                let mut builder = <#repo_ident as #repo_trait<#struct_name>>::select()
                     .where_(#condition);
                 #add_order_by
                 builder.#fetch_inv

@@ -7,7 +7,7 @@ use crate::rusqlite::{Statement, params_from_iter};
 
 use crate::{
     builders::{QueryBuilder, log_query_ending, log_query_start},
-    dao::Entity,
+    dao::View,
     errors::DatabaseError,
     types::{
         column_name::{ColumnName, write_column_list},
@@ -26,7 +26,7 @@ pub struct Mappable;
 
 pub struct NonMappable<T>
 where
-    T: Entity,
+    T: View,
 {
     columns: Vec<Expression<T>>,
     distinct: bool,
@@ -35,7 +35,7 @@ where
 
 impl<T> Clone for NonMappable<T>
 where
-    T: Entity,
+    T: View,
 {
     fn clone(&self) -> Self {
         Self {
@@ -51,7 +51,7 @@ where
 /// selects the given columns and returns raw [`Row`]s.
 pub trait ColumnsOf<T>
 where
-    T: Entity,
+    T: View,
 {
     type Output;
 
@@ -74,7 +74,7 @@ where
 
 impl<T> ColumnsOf<T> for Mappable
 where
-    T: Entity,
+    T: View,
 {
     type Output = T;
 
@@ -94,7 +94,7 @@ where
 
 impl<T> ColumnsOf<T> for NonMappable<T>
 where
-    T: Entity,
+    T: View,
 {
     type Output = Row;
 
@@ -131,7 +131,7 @@ where
 
 pub struct SelectBuilder<T, K = Mappable>
 where
-    T: Entity,
+    T: View,
 {
     kind: K,
     condition: Option<Where<T>>,
@@ -143,7 +143,7 @@ where
 
 impl<T, K> Clone for SelectBuilder<T, K>
 where
-    T: Entity,
+    T: View,
     K: Clone,
 {
     fn clone(&self) -> Self {
@@ -160,7 +160,7 @@ where
 
 impl<T> QueryBuilder<T> for SelectBuilder<T, Mappable>
 where
-    T: Entity,
+    T: View,
 {
     fn new() -> Self {
         Self {
@@ -176,7 +176,7 @@ where
 
 impl<T, K> SelectBuilder<T, K>
 where
-    T: Entity,
+    T: View,
     K: ColumnsOf<T>,
 {
     pub fn where_(mut self, condition: Where<T>) -> Self {
@@ -349,7 +349,7 @@ where
 /// Converts the projected items given to `columns`/`distinct`, columns or [`Expression`]s.
 fn to_expressions<T, C>(fields: &[C]) -> Vec<Expression<T>>
 where
-    T: Entity,
+    T: View,
     C: Into<Expression<T>> + Copy,
 {
     fields.iter().map(|field| (*field).into()).collect()
@@ -357,7 +357,7 @@ where
 
 impl<T> SelectBuilder<T, NonMappable<T>>
 where
-    T: Entity,
+    T: View,
 {
     /// Selects `DISTINCT` the given columns or [`Expression`]s.
     pub fn distinct<C>(mut self, fields: &[C]) -> Self
@@ -388,7 +388,7 @@ where
 
 impl<T> SelectBuilder<T, Mappable>
 where
-    T: Entity,
+    T: View,
 {
     /// Selects `DISTINCT` the given columns or [`Expression`]s, returning [`Row`]s.
     pub fn distinct<C>(self, fields: &[C]) -> SelectBuilder<T, NonMappable<T>>

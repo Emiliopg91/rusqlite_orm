@@ -1,4 +1,4 @@
-use crate::dao::Entity;
+use crate::dao::View;
 
 use super::column_name::ColumnName;
 
@@ -38,7 +38,7 @@ impl Function {
 /// its SQL text (e.g. `"MAX(session)"`).
 pub struct Expression<T>
 where
-    T: Entity,
+    T: View,
 {
     function: Option<Function>,
     /// `None` only for `COUNT(*)`.
@@ -48,18 +48,18 @@ where
 
 impl<T> Clone for Expression<T>
 where
-    T: Entity,
+    T: View,
 {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T> Copy for Expression<T> where T: Entity {}
+impl<T> Copy for Expression<T> where T: View {}
 
 impl<T> From<ColumnName<T>> for Expression<T>
 where
-    T: Entity,
+    T: View,
 {
     fn from(column: ColumnName<T>) -> Self {
         Self {
@@ -72,7 +72,7 @@ where
 
 impl<T> Expression<T>
 where
-    T: Entity,
+    T: View,
 {
     /// `function(column)`.
     pub const fn function(function: Function, column: ColumnName<T>) -> Self {
@@ -118,7 +118,7 @@ where
 
 impl<T> ColumnName<T>
 where
-    T: Entity,
+    T: View,
 {
     /// `COUNT(column)`: non-NULL values.
     pub const fn count(self) -> Expression<T> {
@@ -147,7 +147,7 @@ where
 }
 
 /// Writes `a, MAX(b), ...` into `out`.
-pub(crate) fn write_expression_list<T: Entity>(out: &mut String, expressions: &[Expression<T>]) {
+pub(crate) fn write_expression_list<T: View>(out: &mut String, expressions: &[Expression<T>]) {
     for (i, expression) in expressions.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");

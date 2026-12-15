@@ -1,10 +1,10 @@
-use crate::dao::Entity;
+use crate::dao::View;
 
 use super::column_name::ColumnName;
 
 pub enum OrderBy<T>
 where
-    T: Entity,
+    T: View,
 {
     Asc(ColumnName<T>),
     Desc(ColumnName<T>),
@@ -12,18 +12,18 @@ where
 
 impl<T> Clone for OrderBy<T>
 where
-    T: Entity,
+    T: View,
 {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T> Copy for OrderBy<T> where T: Entity {}
+impl<T> Copy for OrderBy<T> where T: View {}
 
 impl<T> OrderBy<T>
 where
-    T: Entity,
+    T: View,
 {
     pub fn to_sql(self) -> String {
         let mut out = String::new();

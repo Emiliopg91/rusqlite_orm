@@ -1,26 +1,26 @@
 use std::marker::PhantomData;
 
-use crate::dao::Entity;
+use crate::dao::View;
 
 #[repr(transparent)]
 pub struct ColumnName<T>(&'static str, PhantomData<T>)
 where
-    T: Entity;
+    T: View;
 
 impl<T> Clone for ColumnName<T>
 where
-    T: Entity,
+    T: View,
 {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T> Copy for ColumnName<T> where T: Entity {}
+impl<T> Copy for ColumnName<T> where T: View {}
 
 impl<T> AsRef<str> for ColumnName<T>
 where
-    T: Entity,
+    T: View,
 {
     fn as_ref(&self) -> &str {
         self.0
@@ -29,7 +29,7 @@ where
 
 impl<T> std::fmt::Display for ColumnName<T>
 where
-    T: Entity,
+    T: View,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
@@ -38,7 +38,7 @@ where
 
 impl<T> ColumnName<T>
 where
-    T: Entity,
+    T: View,
 {
     pub const fn new(value: &'static str) -> Self {
         Self(value, PhantomData)
@@ -46,7 +46,7 @@ where
 }
 
 /// Writes `a, b, c` into `out`.
-pub(crate) fn write_column_list<T: Entity>(out: &mut String, columns: &[ColumnName<T>]) {
+pub(crate) fn write_column_list<T: View>(out: &mut String, columns: &[ColumnName<T>]) {
     for (i, column) in columns.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");

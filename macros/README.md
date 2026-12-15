@@ -2,13 +2,13 @@
 
 Procedural macros for [`rusqlite_orm`](../orm). This crate is meant to be used together with `rusqlite_orm`, not on its own.
 
-You normally don't need to depend on it directly: enabling the `derive` feature of `rusqlite_orm` re-exports both macros at its crate root (`rusqlite_orm::Entity`, `rusqlite_orm::ddls!`). The examples below use the derive-feature import paths; without the feature, import them from `rusqlite_orm_macros` instead.
+You normally don't need to depend on it directly: enabling the `derive` feature of `rusqlite_orm` re-exports the macros at its crate root (`rusqlite_orm::Entity`, `rusqlite_orm::View`, `rusqlite_orm::ddls!`). The examples below use the derive-feature import paths; without the feature, import them from `rusqlite_orm_macros` instead.
 
 ```toml
 rusqlite_orm = { version = "3", features = ["derive"] }
 ```
 
-It provides two macros:
+It provides three macros:
 
 ## `#[derive(Entity)]`
 
@@ -67,6 +67,44 @@ Every persisted field's type must implement `Into<rusqlite_orm::types::value::Va
 Every generated function comes in two forms: a **managed** `async` one (e.g. `select_by_id(db, id).await`) that takes `db: &rusqlite_orm::database::DatabasePool` and runs on a pooled connection in the blocking thread pool, and a connection-taking one, suffixed `_in`, for composing several calls atomically (`exists_in`, `select_by_id_in`, `update_by_id_in`, `select_by_<name>_in`, `count_by_<name>_in`, `fetch_<field>_relationship_in`, ...). The `_in` form takes a `conn: &rusqlite_orm::rusqlite::Connection`, the `update_by_id_in`/`delete_by_id_in` instance methods included. The managed `update_by_id`/`delete_by_id` run their single statement on a plain pooled connection, without a transaction. Pass a `&mut rusqlite::Transaction` anywhere a `&rusqlite::Connection` is expected — it reborrows, since `Transaction` derefs to `Connection`.
 
 Index/primary-key parameter types mirror the field types, with two exceptions to avoid unnecessary cloning: a `String` field becomes a `&str` parameter, and a `Vec<u8>` field becomes a `&[u8]` parameter.
+
+## `#[derive(View)]`
+
+Maps a struct to an SQL view, which can only be read:
+
+```rust
+#[derive(View, Debug, Clone, Default)]
+#[view(name = "author_stats")]
+#[unique("author", (author_id))]
+#[index("books", (books))]
+pub struct AuthorStats {
+    pub author_id: i64,
+    #[column("author_name")]
+    pub name: String,
+    pub books: i64,
+    #[relationship((author_id, super::book::entity::columns::AUTHOR_ID))]
+    pub book_list: Vec<Book>,
+}
+```
+
+| Attribute | Effect |
+| --- | --- |
+| `#[view("...")]` | Shorthand for `#[view(name = "...")]`. |
+| `#[view(name = "...")]` | The SQL view name (defaults to the struct name, lowercased). |
+| `#[view(schema = "...")]` | The SQL schema name (defaults to `"main"`), as for entities. |
+| `#[index(...)]`, `#[unique(...)]` | The same lookups as on an entity (see [Indexes and unique indexes](#indexes-and-unique-indexes)). |
+| `#[column("...")]`, `#[transient]`, `#[relationship(...)]` | The same as on an entity. |
+
+What only makes sense for writes is a compile error on a view: `#[primary_key(...)]` (look rows up with `#[unique(...)]` instead), `#[default]`, `#[autoincrement]`, and `comparable`/`hashable`.
+
+**Generated code**
+
+- `mod view { pub mod columns { ... } }` — the column constants, as in `entity::columns`, plus `view::VIEW` and `view::SCHEMA`.
+- An `impl rusqlite_orm::dao::View for YourStruct` providing `SCHEMA`, `TABLE_NAME`, `FIELDS` and `map_from_row`. `#[derive(Entity)]` implements this trait too, and `rusqlite_orm::dao::Entity`, which extends it, with what inserts need.
+- A `YourStructRepository` struct implementing `rusqlite_orm::dao::ViewRepository<YourStruct>`, whose only builder is `select()`, with the index lookups.
+- `fetch_<field>_relationship(db)` / `fetch_<field>_relationship_in(conn)` for every relationship.
+
+As with entities, the generated `view` module means one `#[derive(View)]` (or `#[derive(Entity)]`) struct per module.
 
 ## Indexes and unique indexes
 
@@ -180,7 +218,7 @@ pub struct Post {
 | `Option<T>` | `fetch_one_in`  | At most one related `T` row (e.g. a "belongs to" relation). |
 | `Vec<T>`    | `fetch_in`      | Zero or more related `T` rows (e.g. a "has many" relation). |
 
-In both cases `T` must implement `rusqlite_orm::dao::Entity` (i.e. it must itself be a `#[derive(Entity)]` struct).
+In both cases `T` must implement `rusqlite_orm::dao::View`: it must itself be a `#[derive(Entity)]` or `#[derive(View)]` struct. Relationships can be declared on views too.
 
 **Join arguments**
 
@@ -203,7 +241,7 @@ pub membership: Option<Membership>,
 
 - Fields marked `#[relationship(...)]` are implicitly treated like `#[transient]`: they are excluded from `INSERT`/`SELECT` column lists and are populated via `Default::default()` when a row is first mapped into the struct, so the struct must implement `Default`. `#[transient]` and `#[relationship(...)]` cannot be combined on the same field — that's a compile error.
 - The macro generates two **instance methods** per relationship field (not on the repository, but directly on `YourStruct`):
-  - `fetch_<field>_relationship(&mut self, db: &rusqlite_orm::database::DatabasePool) -> rusqlite_orm::errors::Result<()>` — is `async`: runs `<T>Repository::select().where_(<condition>)` with the managed `fetch`/`fetch_one` (on the blocking thread pool) and assigns the result into `self.<field>`.
+  - `fetch_<field>_relationship(&mut self, db: &rusqlite_orm::database::DatabasePool) -> rusqlite_orm::errors::Result<()>` — is `async`: runs a `select()` of `T` with `.where_(<condition>)` with the managed `fetch`/`fetch_one` (on the blocking thread pool) and assigns the result into `self.<field>`.
   - `fetch_<field>_relationship_in(&mut self, conn: &rusqlite_orm::rusqlite::Connection) -> rusqlite_orm::errors::Result<()>` — also `async`, but reuses an existing connection or transaction so it can be composed with other calls.
 - These methods mutate `self` in place; they don't return the related data, so call them and then read `self.<field>` afterwards.
 

@@ -1,12 +1,13 @@
 # rusqlite_orm
 
-The runtime crate of the [`rusqlite_orm`](../README.md) workspace: a lightweight, compile-time-checked ORM layer for [`rusqlite`](https://crates.io/crates/rusqlite), built around the `#[derive(Entity)]` procedural macro from [`rusqlite_orm_macros`](../macros). It provides the `Entity`/`Repository` traits, query builders, `Where`/`OrderBy` types, a configurable pooled connection, and schema migrations.
+The runtime crate of the [`rusqlite_orm`](../README.md) workspace: a lightweight, compile-time-checked ORM layer for [`rusqlite`](https://crates.io/crates/rusqlite), built around the `#[derive(Entity)]` and `#[derive(View)]` procedural macros from [`rusqlite_orm_macros`](../macros). It provides the `View`/`Entity` and `ViewRepository`/`Repository` traits, query builders, `Where`/`OrderBy` types, a configurable pooled connection, and schema migrations.
 
-> `rusqlite_orm` and `rusqlite_orm_macros` are versioned and published together. `rusqlite_orm` re-exports `rusqlite` itself, so you don't need to depend on `rusqlite` directly, and — with its opt-in `derive` feature — it also re-exports the `Entity` derive and the `ddls!` macro, so you don't need to depend on `rusqlite_orm_macros` directly either.
+> `rusqlite_orm` and `rusqlite_orm_macros` are versioned and published together. `rusqlite_orm` re-exports `rusqlite` itself, so you don't need to depend on `rusqlite` directly, and — with its opt-in `derive` feature — it also re-exports the `Entity` and `View` derives and the `ddls!` macro, so you don't need to depend on `rusqlite_orm_macros` directly either.
 
 ## Features
 
 - **Derive-based entities** — annotate a struct with `#[derive(Entity)]` and get table metadata, row-to-struct mapping, and column constants for free.
+- **Read-only views** — `#[derive(View)]` maps a struct to an SQL view: the same metadata, mapping and lookups as an entity, but only `select()` and the generated reads, through a `<Struct>Repository` implementing `rusqlite_orm::dao::ViewRepository<Struct>` (see [Views](#7-views)).
 - **A generated `Repository`** — every `#[derive(Entity)]` struct gets a companion `<Struct>Repository` unit struct implementing `rusqlite_orm::dao::Repository<Struct>`, which is where the query builders and generated lookups (`select_by_id`, `exists`, index helpers, ...) live.
 - **Typed query builders** — `select()`, `insert()`, `update()`, `delete()` builders with a fluent API, called on the generated `<Struct>Repository`.
 - **Rich `WHERE` clauses** — `Eq`, `NotEq`, `Gt`, `Gte`, `Lt`, `Lte`, `In`, `InMultiple` (tuple `IN`), `Null`, `NotNull`, combinable with `And` / `Or`, plus subquery variants (`EqSub`, `NotEqSub`, `InSub`, `NotInSub`, `InMultipleSub`) that embed another `SelectBuilder` (via `.to_subquery()`) inside the condition. Any comparison value can also be `Value::Raw(sql)` to splice a SQL expression (e.g. a SQLite function call like `CURRENT_TIMESTAMP`) in place of a bound parameter.
@@ -18,7 +19,7 @@ The runtime crate of the [`rusqlite_orm`](../README.md) workspace: a lightweight
   - on the **entity instance** itself: `update_by_id`, `delete_by_id` (and `_in` variants).
 - **Generated index lookups** — declare `#[index("name", (col_a, col_b))]` on the struct (repeatable) to get, on the repository, `select_by_name(...)` plus its `count_by_name` and `_in` counterparts (every connection-taking variant — builders, primary-key, index/unique and relationship helpers — uses the same `_in` suffix).
 - **Generated unique-index lookups** — `#[unique("name", (col_d, col_e))]` uses the same syntax as `#[index(...)]`, but the generated `select_by_name` returns `Option<Self>` (at most one row) instead of `Vec<Self>`, has no `order_by` parameter, and its count counterpart is `exists_by_name` returning `bool`.
-- **Relationships between entities** — annotate an `Option<T>` or `Vec<T>` field with `#[relationship((local_field, remote_column), ...)]` to get `fetch_<field>_relationship` / `fetch_<field>_relationship_in` instance methods that lazily load the related row(s).
+- **Relationships between entities and views** — annotate an `Option<T>` or `Vec<T>` field with `#[relationship((local_field, remote_column), ...)]` to get `fetch_<field>_relationship` / `fetch_<field>_relationship_in` instance methods that lazily load the related row(s).
 - **Optional derived `PartialEq` / `Eq` / `Hash`** based on the entity's id column(s), via `comparable` / `hashable` attribute flags.
 - **Fields excluded from the schema** with `#[transient]`, populated via `Default::default()` when mapping rows back (requires the struct to implement `Default`). Relationship fields are excluded automatically the same way.
 - **Columns excluded from `INSERT` only** with `#[default]` — the field stays in `SELECT`/`FIELDS`, but is left out of the generated `INSERT` statement so SQLite applies its own column default.
@@ -32,7 +33,7 @@ The runtime crate of the [`rusqlite_orm`](../README.md) workspace: a lightweight
 - **Database maintenance** — `DatabasePool::vacuum()` rebuilds the database file to reclaim the space of deleted data, and `DatabasePool::vacuum_into(path)` writes a compacted copy to `path` (`VACUUM INTO`) without touching the database: a consistent snapshot even while other connections write, and one that holds every committed change, those still in a WAL file included, so it is the safe way to back up a live database. `DatabasePool::close()` closes the pool for every clone of it, closing all its connections before it returns (waiting for those in use up to the pool's connection timeout; later calls fail with `DatabaseError::ClosedConnection`): await it on shutdown when the process exits without dropping the pool, e.g. through `std::process::exit` as Tauri does, so that SQLite can checkpoint the WAL and remove the `-wal` and `-shm` files. With the `serialize` feature, `DatabasePool::serialize()` copies the whole database into a `Vec<u8>`, and the in-memory builder's `.contents(bytes)` starts a database as a writable copy of it instead of empty — far faster than creating the schema again, e.g. to give each test a fresh database from a template built once.
 - **SQL-file schema migrations** — the `ddls!("path")` macro embeds every `<version>_<description>.sql` file found in a directory (relative to the crate manifest) as an array expression of `DdlVersion`s; `DatabasePool::create_schema(&ddls)` applies them in order, tracked via SQLite's `PRAGMA user_version`, and runs `VACUUM` afterwards if anything was applied. Each `DdlVersion` also has an optional `update_fn` hook, run inside the same transaction right after that migration's SQL, for data migrations that plain SQL can't express.
 - **Serializable errors** — `DatabaseError` implements `serde::Serialize` (as its `Display` string), so it can be returned directly from, e.g., a Tauri command.
-- **Optional `derive` feature** — `rusqlite_orm = { version = "3", features = ["derive"] }` re-exports `Entity` and `ddls!` from `rusqlite_orm_macros` at the crate root (`use rusqlite_orm::Entity;`, `rusqlite_orm::ddls!(...)`).
+- **Optional `derive` feature** — `rusqlite_orm = { version = "3", features = ["derive"] }` re-exports `Entity`, `View` and `ddls!` from `rusqlite_orm_macros` at the crate root (`use rusqlite_orm::Entity;`, `rusqlite_orm::ddls!(...)`).
 - **Bundled SQLite by default** — the default `bundled` feature compiles SQLite from source into your binary. Set `default-features = false` to link against the system `libsqlite3` instead (smaller binary, but a runtime dependency on the system library): `rusqlite_orm = { version = "3", default-features = false, features = ["derive"] }`.
 - **Optional `serialize` feature** — enables `DatabasePool::serialize()` and the in-memory builder's `.contents(bytes)`, to copy databases in memory (see *Database maintenance*).
 - **Query logging** — every generated statement is logged (via the `log` crate) with parameters interpolated, plus the number of affected/fetched rows.
@@ -332,7 +333,31 @@ let post = db
     .await?;
 ```
 
-See [`macros/README.md`](../macros/README.md#relationships) for the full attribute syntax, including composite joins.
+See [`macros/README.md`](../macros/README.md#relationships) for the full attribute syntax, including composite joins. The related type can be an entity or a view, and so can the struct holding the relationship.
+
+### 7. Views
+
+A view is declared in a migration like any table, and mapped with `#[derive(View)]`:
+
+```rust
+#[derive(View, Debug, Clone, Default)]
+#[view(name = "author_stats")]
+#[unique("author", (author_id))]
+pub struct AuthorStats {
+    pub author_id: i64,
+    pub books: i64,
+}
+
+let stats = AuthorStatsRepository::select()
+    .where_(Where::Gt(view::columns::BOOKS, 0.into()))
+    .fetch(&db)
+    .await?;
+let one = AuthorStatsRepository::select_by_author(&db, 1).await?;
+```
+
+Its repository implements `ViewRepository`, which only has `select()`: there is no `insert()`, `update()` or `delete()`, and no primary key, so no `update_by_id`/`delete_by_id` either. Every read works as on an entity: the select builder (mapped and non-mapped, aggregates, subqueries), `#[index]`/`#[unique]` lookups and relationships. Bring `rusqlite_orm::dao::ViewRepository` into scope to call `select()`, as `Repository` for entities.
+
+At the trait level, `rusqlite_orm::dao::View` holds what reads need (schema, name, columns, row mapping) and `Entity` extends it with what inserts need, so the select builder, `Where`, `OrderBy` and the column constants take any `View`, and the insert, update and delete builders an `Entity`.
 
 ## `WHERE` clause reference
 

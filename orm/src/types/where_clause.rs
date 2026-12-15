@@ -1,11 +1,11 @@
-use crate::{dao::Entity, types::value::Value};
+use crate::{dao::View, types::value::Value};
 
 use super::column_name::{ColumnName, write_column_list};
 use super::subquery::Subquery;
 
 pub enum Where<T>
 where
-    T: Entity,
+    T: View,
 {
     Eq(ColumnName<T>, Value),
     NotEq(ColumnName<T>, Value),
@@ -33,7 +33,7 @@ fn write_token(out: &mut String, val: &Value) {
     }
 }
 
-fn write_joined<T: Entity>(out: &mut String, conditions: &[Where<T>], separator: &str) {
+fn write_joined<T: View>(out: &mut String, conditions: &[Where<T>], separator: &str) {
     for (i, condition) in conditions.iter().enumerate() {
         if i > 0 {
             out.push_str(separator);
@@ -51,7 +51,7 @@ fn write_joined<T: Entity>(out: &mut String, conditions: &[Where<T>], separator:
 
 impl<T> Where<T>
 where
-    T: Entity,
+    T: View,
 {
     pub fn to_sql(&self) -> String {
         let mut out = String::new();
@@ -197,7 +197,7 @@ where
 
 impl<T> Clone for Where<T>
 where
-    T: Entity,
+    T: View,
 {
     fn clone(&self) -> Self {
         match self {
