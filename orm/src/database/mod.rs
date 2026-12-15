@@ -11,7 +11,7 @@ use log::debug;
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
 
-use crate::rusqlite::Transaction;
+use crate::rusqlite::{Transaction, TransactionBehavior};
 
 use crate::errors::{DatabaseError, Result};
 
@@ -223,8 +223,10 @@ where
 {
     let mut conn = get_connection(pool)?;
 
+    // Immediate, so it takes the write lock up front, waiting for it the busy timeout: a deferred one
+    // that reads before writing fails at once, without waiting, if another connection writes between
     let mut tx = conn
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| DatabaseError::Transaction(Box::new(e)))?;
 
     let res = f(&mut tx).map_err(DatabaseError::Transaction)?;

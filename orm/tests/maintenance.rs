@@ -293,3 +293,47 @@ fn closed_pool_rejects_every_call() {
         remove_db(&path);
     });
 }
+
+#[test]
+fn a_transaction_that_reads_before_writing_waits_for_a_concurrent_writer() {
+    let path = db_path("concurrent-writers");
+    let db = DatabaseConnectionBuilder::default()
+        .location(&path)
+        .pool_size(2)
+        .min_idle(2)
+        .journal_mode(JournalMode::Wal)
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .build("maintenance")
+        .unwrap();
+    futures_lite::future::block_on(insert_rows(&db, 1));
+
+    let (read, wait_read) = std::sync::mpsc::channel();
+    let (written, wait_written) = std::sync::mpsc::channel::<()>();
+    let reader = {
+        let db = db.clone();
+        std::thread::spawn(move || {
+            futures_lite::future::block_on(db.run_in_transaction(async move |tx| {
+                let rows: i64 = tx.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))?;
+                read.send(()).unwrap();
+                // A deferred transaction would let the other one commit meanwhile, and then fail
+                // to write at once; an immediate one holds the other back until it commits
+                let _ = wait_written.recv_timeout(std::time::Duration::from_millis(300));
+                tx.execute("INSERT INTO items (id, name) VALUES (?1, 'reader')", [rows])?;
+                Ok(())
+            }))
+        })
+    };
+    wait_read.recv().unwrap();
+    let writer = futures_lite::future::block_on(db.run_in_transaction(async |tx| {
+        tx.execute("INSERT INTO items (id, name) VALUES (100, 'writer')", [])?;
+        Ok(())
+    }));
+    let _ = written.send(());
+
+    reader.join().unwrap().unwrap();
+    writer.unwrap();
+    assert_eq!(futures_lite::future::block_on(count_rows(&db)), 3);
+
+    drop(db);
+    remove_db(&path);
+}
